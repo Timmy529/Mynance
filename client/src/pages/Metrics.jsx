@@ -524,6 +524,7 @@ function NetWorth() {
       let liabilities = 0;
       let hasBalance = false;
       for (const account of accounts) {
+        if (account.type === 'kids') continue;
         const record = valueAsOf(index, account.name, date);
         if (!record || record.balance === null || record.balance === undefined) continue;
         const balance = Number(record.balance);
