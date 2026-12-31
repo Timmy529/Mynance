@@ -119,6 +119,21 @@ export function validateBudgets(value) {
       seen.add(k);
     }
     out[year] = { items };
+    // The annual cash goal is part of the year's budget configuration.
+    // Preserve null (cleared) and validate/normalize numeric values so saves
+    // survive the same server-side validation used for every config update.
+    if (Object.prototype.hasOwnProperty.call(budget || {}, 'cashGoal')) {
+      if (budget.cashGoal === null || budget.cashGoal === '') {
+        out[year].cashGoal = null;
+      } else {
+        const cashGoal = Number(budget.cashGoal);
+        if (!Number.isFinite(cashGoal) || cashGoal < 0) {
+          errors.push(`Budget ${year}: cash goal must be a non-negative number or null`);
+        } else {
+          out[year].cashGoal = Math.round(cashGoal * 100) / 100;
+        }
+      }
+    }
     if (Array.isArray(budget?.investmentItems)) {
       const supported = new Set(['brokerage', 'roth_ira', '401k', 'roth_401k']);
       const investmentItems = budget.investmentItems.map((it) => ({

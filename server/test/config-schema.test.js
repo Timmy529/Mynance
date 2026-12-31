@@ -45,3 +45,16 @@ test('monthly expense presets validate as a single month-keyed configuration', a
   assert.equal(result.value['01'].items[0].amount, 125.5);
   assert.equal(validateExpensePresets({ '13': { items: [] } }).errors.length, 1);
 });
+
+
+test('budget validation persists annual cash goals per year', async () => {
+  const { validateBudgets } = await import('../src/configSchema.js');
+  const result = validateBudgets({
+    2026: { items: [], cashGoal: 25000.129 },
+    2027: { items: [], cashGoal: null },
+  });
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.value['2026'].cashGoal, 25000.13);
+  assert.equal(result.value['2027'].cashGoal, null);
+  assert.equal(validateBudgets({ 2026: { items: [], cashGoal: -1 } }).errors.length, 1);
+});
