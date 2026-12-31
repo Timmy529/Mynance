@@ -4,9 +4,9 @@ import { Card, Stat, Tabs, Segmented, Select, Empty, Field } from '../components
 import { ChartCard, BarsChart, TimeChart, Donut, RankedBars, colorMap, NEUTRAL } from '../components/charts.jsx';
 import { computeCore, ledger } from '../lib/metrics.js';
 import { expenseBreakdown, averages, monthlyCashflow } from '../lib/spending.js';
-import { dailySnapshots, monthlyInvestmentReturns, annualizeReturns, cumulativeReturn, buildBalanceIndex, snapshot, calculateTWRR } from '../lib/balances.js';
+import { dailySnapshots, monthlyInvestmentReturns, annualizeReturns, cumulativeReturn, buildBalanceIndex, snapshot, valueAsOf, calculateTWRR } from '../lib/balances.js';
 import { dollars, money, pct, signedPct, signedDollars, privacyText } from '../lib/format.js';
-import { monthKey, monthLabel, monthLabelLong, addMonthKey } from '../lib/dates.js';
+import { monthKey, monthLabel, monthLabelLong, addMonthKey, addDays } from '../lib/dates.js';
 import { categoryOrder } from '../lib/options.js';
 import { isInvestmentType, accountTypeInfo } from '@shared/accountTypes.js';
 
@@ -499,11 +499,58 @@ function Investments({ start, end }) {
 }
 
 // ---------------- Net worth ----------------
-function NetWorth({ start, end }) {
+function NetWorth() {
   const { data, today } = useData();
   const [homeMode, setHomeMode] = usePref('metrics.homeMode', 'equity');
+  const [growthStartYear, setGrowthStartYear] = useState(null);
+  const [growthEndYear, setGrowthEndYear] = useState(null);
   const core = useMemo(() => computeCore(data, today), [data, today]);
-  const series = core.series.filter((s) => s.month >= monthKey(start) && s.month <= monthKey(end));
+
+  // Include archived accounts: their balances remain part of historical net worth.
+  const accounts = data.config.accounts;
+  const index = useMemo(() => buildBalanceIndex(data.records.balances), [data.records.balances]);
+  const firstBalanceDate = useMemo(() => {
+    const names = new Set(accounts.map((a) => lower(a.name)));
+    return data.records.balances
+      .filter((r) => r.date && names.has(lower(r.account)))
+      .reduce((earliest, r) => (!earliest || r.date < earliest ? r.date : earliest), null);
+  }, [accounts, data.records.balances]);
+
+  const dailySeries = useMemo(() => {
+    if (!firstBalanceDate) return [];
+    const rows = [];
+    for (let date = firstBalanceDate; date <= today; date = addDays(date, 1)) {
+      let assets = 0;
+      let liabilities = 0;
+      let hasBalance = false;
+      for (const account of accounts) {
+        if (account.type === 'kids') continue;
+        const record = valueAsOf(index, account.name, date);
+        if (!record || record.balance === null || record.balance === undefined) continue;
+        const balance = Number(record.balance);
+        if (!Number.isFinite(balance)) continue;
+        hasBalance = true;
+        if (accountTypeInfo(account.type).liability) liabilities += Math.abs(balance);
+        else assets += balance;
+      }
+      if (hasBalance) rows.push({ date, assets, liabilities, netWorth: assets - liabilities });
+    }
+    return rows;
+  }, [accounts, index, firstBalanceDate, today]);
+
+  // The same year selectors drive both the growth comparison and daily chart.
+  const years = [...new Set(dailySeries.map((r) => r.date.slice(0, 4)))];
+  const defaultStartYear = years[0] ?? today.slice(0, 4);
+  const defaultEndYear = years[years.length - 1] ?? today.slice(0, 4);
+  const validStartYear = years.includes(String(growthStartYear)) ? String(growthStartYear) : defaultStartYear;
+  const validEndYear = years.includes(String(growthEndYear)) && String(growthEndYear) >= validStartYear ? String(growthEndYear) : defaultEndYear;
+  const selectedStartDate = `${validStartYear}-01-01`;
+  const selectedEndDate = validEndYear === today.slice(0, 4) ? today : `${validEndYear}-12-31`;
+  const visibleDailySeries = dailySeries.filter((r) => r.date >= selectedStartDate && r.date <= selectedEndDate);
+  const latestDaily = visibleDailySeries[visibleDailySeries.length - 1];
+  const firstVisible = visibleDailySeries[0];
+  const lastVisible = latestDaily;
+  const rangeChange = firstVisible && lastVisible ? lastVisible.netWorth - firstVisible.netWorth : null;
   const t = core.current.totals;
   const homeValue = homeMode === 'equity' ? Math.max(0, t.homeEquity) : t.home;
   const relationship = [
@@ -514,180 +561,80 @@ function NetWorth({ start, end }) {
   ];
   const assetRows = core.current.rows.filter((r) => !r.info.liability && (r.value || 0) > 0).sort((a, b) => b.value - a.value);
   const top = assetRows.slice(0, 7);
-  const rest = assetRows.slice(7).reduce((s, r) => s + r.value, 0);
-  const order = data.config.accounts.map((a) => a.name);
+  const rest = assetRows.slice(7).reduce((sum, r) => sum + r.value, 0);
+  const order = accounts.map((a) => a.name);
   const colors = colorMap(top.map((r) => r.account.name), order);
   const accountsPie = [...top.map((r) => ({ name: r.account.name, value: r.value, color: colors[r.account.name] })), ...(rest > 0 ? [{ name: 'Other', value: rest, color: NEUTRAL }] : [])];
-  const first = series[0];
-  const last = series[series.length - 1];
+
+  const growthStartRow = visibleDailySeries[0];
+  const growthEndRow = visibleDailySeries[visibleDailySeries.length - 1];
+  const startValue = growthStartRow?.netWorth ?? null;
+  const endValue = growthEndRow?.netWorth ?? null;
+  const growthDifference = startValue !== null && endValue !== null ? endValue - startValue : null;
+  const growthPercent = startValue !== null && startValue !== 0 && growthDifference !== null ? growthDifference / Math.abs(startValue) : null;
 
   return (
     <div className="stack">
       <div className="tiles">
-        <Stat label="Net worth" value={dollars(t.netWorth)} sub={first && last ? `${signedDollars(last.netWorth - first.netWorth)} in range` : ''} />
-        <Stat label="Total assets" value={dollars(t.assets)} />
-        <Stat label="Total liabilities" value={dollars(t.liabilities)} sub={`mortgage ${dollars(t.mortgage)} · cards ${dollars(t.credit)}`} />
+        <Stat label="Net worth" value={dollars(latestDaily?.netWorth ?? t.netWorth)} sub={rangeChange === null ? '' : `${signedDollars(rangeChange)} in selected range`} />
+        <Stat label="Total assets" value={dollars(latestDaily?.assets ?? t.assets)} />
+        <Stat label="Total liabilities" value={dollars(latestDaily?.liabilities ?? t.liabilities)} />
         <Stat label="Home equity" value={dollars(t.homeEquity)} sub={t.home ? `${pct(t.homeEquity / t.home)} of ${dollars(t.home)} home value` : 'Add a Home account'} />
       </div>
+
+      <Card title="Net worth growth" subtitle="The selected start and end years control both this comparison and the daily chart below.">
+        <div className="filter-bar">
+          <Select small value={validStartYear} onChange={setGrowthStartYear}
+            options={years.filter((year) => year <= validEndYear).map((year) => ({ value: year, label: `Start ${year}` }))}
+            aria-label="Start year" style={{ width: 'auto' }} />
+          <Select small value={validEndYear} onChange={setGrowthEndYear}
+            options={years.filter((year) => year >= validStartYear).map((year) => ({ value: year, label: `End ${year}` }))}
+            aria-label="End year" style={{ width: 'auto' }} />
+        </div>
+        <div className="tiles" style={{ marginTop: 20 }}>
+          <Stat label="Starting net worth" value={startValue === null ? '—' : dollars(startValue)} sub={startValue === null ? 'No balance history in selected period' : `${validStartYear} · first available day`} />
+          <Stat label="Ending net worth" value={endValue === null ? '—' : dollars(endValue)} sub={endValue === null ? 'No balance history in selected period' : selectedEndDate === today ? `As of today · ${today}` : `${validEndYear} · last available day`} />
+          <Stat label="Net worth change" value={growthDifference === null ? '—' : signedDollars(growthDifference)} />
+          <Stat label="Percentage change" value={growthPercent === null ? 'N/A' : signedPct(growthPercent, 2)} />
+        </div>
+      </Card>
+
       <ChartCard
-        title="Net worth over time"
-        subtitle="Month-end values from recorded balances"
-        legend={[
-          { label: 'Net worth', color: 'var(--s1)', type: 'line' },
-          { label: 'Investments', color: 'var(--s2)', type: 'line' },
-          { label: 'Home equity', color: 'var(--s3)', type: 'line' },
-          { label: 'Cash', color: 'var(--s4)', type: 'line' },
-        ]}
+        title="Daily net worth over time"
+        subtitle={`Daily values · ${validStartYear} through ${validEndYear} · Each account's latest recorded balance is carried forward, including archived accounts`}
+        legend={[{ label: 'Net worth', color: 'var(--s1)', type: 'line' }]}
         table={{
           columns: [
-            { key: 'month', label: 'Month', format: monthLabelLong },
+            { key: 'date', label: 'Date' },
             { key: 'netWorth', label: 'Net worth', num: true, format: dollars },
-            { key: 'investments', label: 'Investments', num: true, format: dollars },
-            { key: 'homeEquity', label: 'Home equity', num: true, format: dollars },
-            { key: 'cash', label: 'Cash', num: true, format: dollars },
+            { key: 'assets', label: 'Assets', num: true, format: dollars },
             { key: 'liabilities', label: 'Liabilities', num: true, format: dollars },
           ],
-          rows: series,
+          rows: visibleDailySeries.slice().reverse(),
         }}
       >
-        <TimeChart
-          data={series}
-          xKey="month"
-          xFormat={(k) => monthLabel(k)}
-          labelFormat={monthLabelLong}
-          height={300}
-          series={[
-            { key: 'netWorth', label: 'Net worth', color: 'var(--s1)', area: true },
-            { key: 'investments', label: 'Investments', color: 'var(--s2)' },
-            { key: 'homeEquity', label: 'Home equity', color: 'var(--s3)' },
-            { key: 'cash', label: 'Cash', color: 'var(--s4)' },
-          ]}
-        />
+        {visibleDailySeries.length ? (
+          <TimeChart
+            data={visibleDailySeries}
+            xKey="date"
+            xFormat={(date) => date.slice(5)}
+            labelFormat={(date) => date}
+            height={300}
+            series={[{ key: 'netWorth', label: 'Net worth', color: 'var(--s1)', area: true }]}
+          />
+        ) : (
+          <Empty>No balance history is available in this date range.</Empty>
+        )}
       </ChartCard>
+
       <div className="grid-12">
         <Card className="span-6" title="Home vs retirement vs brokerage vs cash" actions={<Segmented value={homeMode} onChange={setHomeMode} options={[{ value: 'equity', label: 'Equity' }, { value: 'value', label: 'Value' }]} label="Home" />}>
-          <Donut data={relationship} centerLabel="Total" centerValue={dollars(relationship.reduce((s, r) => s + r.value, 0))} />
+          <Donut data={relationship} centerLabel="Total" centerValue={dollars(relationship.reduce((sum, row) => sum + row.value, 0))} />
         </Card>
         <Card className="span-6" title="All accounts" subtitle="Share of total assets by account">
           <Donut data={accountsPie} centerLabel="Assets" centerValue={dollars(t.assets)} />
         </Card>
       </div>
-    </div>
-  );
-}
-
-// ---------------- Net worth growth ----------------
-function NetWorthGrowth() {
-  const { data, today } = useData();
-
-  const years = useMemo(() => {
-    const balances = data?.records?.balances || [];
-
-    const recordedYears = balances
-      .filter((r) => r?.date)
-      .map((r) => Number(r.date.slice(0, 4)))
-      .filter(Number.isFinite);
-
-    const currentYear = Number(today.slice(0, 4));
-
-    const firstYear = recordedYears.reduce(
-      (min, year) => Math.min(min, year),
-      currentYear
-    );
-
-    return Array.from(
-      { length: currentYear - firstYear + 1 },
-      (_, i) => String(firstYear + i)
-    );
-  }, [data?.records?.balances, today]);
-
-  const [startYear, setStartYear] = useState(
-    () => String(Number(today.slice(0, 4)) - 1)
-  );
-  const [endYear, setEndYear] = useState(
-    () => today.slice(0, 4)
-  );
-
-  const index = useMemo(
-    () => buildBalanceIndex(data.records.balances),
-    [data.records.balances]
-  );
-
-  const startDate = `${startYear}-01-01`;
-  const endDate = endYear === today.slice(0, 4)
-    ? today
-    : `${endYear}-12-31`;
-
-  const startValue = snapshot(
-    data.config.accounts, index, startDate
-  ).totals.netWorth;
-
-  const endValue = snapshot(
-    data.config.accounts, index, endDate
-  ).totals.netWorth;
-
-  const difference = endValue - startValue;
-
-  const change = startValue
-    ? (difference / startValue) * 100
-    : null;
-
-  return (
-    <div className="stack">
-      <Card
-        title="Net worth growth"
-        subtitle="Measure the percentage change in net worth between two calendar years."
-      >
-        <div className="form-grid" style={{ maxWidth: 680 }}>
-          <Field label="Start year">
-            <Select
-              value={startYear}
-              onChange={setStartYear}
-              options={years
-                .filter((y) => y <= endYear)
-                .map((y) => ({ value: y, label: y }))}
-            />
-          </Field>
-
-          <Field label="End year">
-            <Select
-              value={endYear}
-              onChange={setEndYear}
-              options={years
-                .filter((y) => y >= startYear)
-                .map((y) => ({ value: y, label: y }))}
-            />
-          </Field>
-        </div>
-
-        <div className="tiles" style={{ marginTop: 20 }}>
-          <Stat
-            label="Starting net worth"
-            value={dollars(startValue)}
-            sub={`January 1, ${startYear}`}
-          />
-
-          <Stat
-            label="Ending net worth"
-            value={dollars(endValue)}
-            sub={endDate === today
-              ? `As of today · ${today}`
-              : `December 31, ${endYear}`}
-          />
-
-          <Stat
-            label="Net worth change"
-            value={signedDollars(difference)}
-          />
-
-          <Stat
-            label="Percentage change"
-            value={change === null
-              ? 'N/A'
-              : signedPct(change / 100, 2)}
-          />
-        </div>
-      </Card>
     </div>
   );
 }
@@ -718,11 +665,10 @@ export default function Metrics() {
           { value: 'expenseCompare', label: 'Year comparison' },
           { value: 'income', label: 'Income & savings' },
           { value: 'investments', label: 'Investments' },
-          { value: 'networth', label: 'Net worth & allocation' },
-          { value: 'networthGrowth', label: 'Net Worth Growth' },
+          { value: 'networth', label: 'Net Worth' },
         ]}
       />
-      {tab !== 'expenseCompare' && tab !== 'networthGrowth' && <div className="filter-bar">
+      {tab !== 'expenseCompare' && tab !== 'networth' && <div className="filter-bar">
         <Select
           small
           value={range}
@@ -763,8 +709,7 @@ export default function Metrics() {
       {tab === 'expenseCompare' && <ExpenseCompare exclude={rollupExclude} />}
       {tab === 'income' && <IncomeSavings start={start} end={end} exclude={rollupExclude} />}
       {tab === 'investments' && <Investments start={start} end={end} />}
-      {tab === 'networth' && <NetWorth start={start} end={end} />}
-      {tab === 'networthGrowth' && <NetWorthGrowth />}
+      {tab === 'networth' && <NetWorth />}
     </div>
   );
 }
