@@ -278,9 +278,13 @@ function Plan({ year, setTab }) {
     : null;
   const prevYear = String(Number(year) - 1);
   const balanceIndex = useMemo(() => buildBalanceIndex(data.records.balances), [data.records.balances]);
+
+  // Use the final day of the selected budget year for historical comparisons.
+  // For the current year, use today's recorded cash position.
+  const cashAsOfDate = year === today.slice(0, 4) ? today : `${year}-12-31`;
   const cashBalance = data.config.accounts
     .filter((account) => !account.archived && ['checking', 'savings'].includes(account.type))
-    .reduce((sum, account) => sum + (valueAsOf(balanceIndex, account.name, today)?.balance ?? 0), 0);
+    .reduce((sum, account) => sum + (valueAsOf(balanceIndex, account.name, cashAsOfDate)?.balance ?? 0), 0);
   const cashGoalDelta = cashGoal === '' || cashGoal === null ? null : cashBalance - Number(cashGoal);
 
   const remove = async (i) => {
@@ -314,7 +318,7 @@ function Plan({ year, setTab }) {
         </div>
         <p className="small muted" style={{ marginTop: 8 }}>Leave blank to remove the goal. Only checking and savings account balances are included.</p>
         {cashGoalDelta !== null && <div className="row between" style={{ marginTop: 12 }}>
-          <span className="small ink-2">Current cash · {dollars(cashBalance)}</span>
+          <span className="small ink-2">Cash as of {formatDate(cashAsOfDate)} · {dollars(cashBalance)}</span>
           <strong className={cashGoalDelta >= 0 ? 'good' : 'bad'}>{cashGoalDelta >= 0 ? 'Over' : 'Under'} goal by {dollars(Math.abs(cashGoalDelta))}</strong>
         </div>}
       </Card>
