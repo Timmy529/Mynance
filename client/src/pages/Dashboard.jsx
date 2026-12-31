@@ -6,9 +6,9 @@ import { ChartCard, TimeChart, BarsChart, Donut } from '../components/charts.jsx
 import { computeCore, projectionInputs, netWorthProjection, endOfYearNetWorth, salaryNow, cashflowSeries, windowFor, ledger } from '../lib/metrics.js';
 import { averages, excludedCoreSet } from '../lib/spending.js';
 import { dollars, pct, signedDollars, money, privacyText } from '../lib/format.js';
-import { monthLabel, monthLabelLong, formatDate, daysBetween } from '../lib/dates.js';
-import { ACCOUNT_GROUPS } from '@shared/accountTypes.js';
-import { buildBalanceIndex, creditCardBalanceProjection } from '../lib/balances.js';
+import { monthLabel, monthLabelLong, formatDate, daysBetween, addDays } from '../lib/dates.js';
+import { ACCOUNT_GROUPS, accountTypeInfo } from '@shared/accountTypes.js';
+import { buildBalanceIndex, valueAsOf, creditCardBalanceProjection } from '../lib/balances.js';
 
 const lower = (s) => String(s ?? '').toLowerCase();
 
@@ -80,8 +80,50 @@ export default function Dashboard() {
   const nwDelta = prev ? t.netWorth - prev.netWorth : null;
   const nwPercentage = nwDelta / prev.netWorth;
   const monthsOfCash = avg.spending.monthlyCore ? t.cash / avg.spending.monthlyCore : null;
-  // Change since highest recorded net worth
-  const highestNetWorth = Math.max(...core.series.map((s) => s.netWorth));
+  // Highest net worth is evaluated on daily boundaries, not just monthly snapshots.
+  // Each account carries forward its most recently recorded balance until a newer
+  // balance is available. Archived accounts remain part of the net-worth history.
+  const highestNetWorth = useMemo(() => {
+    const accounts = data.config.accounts;
+    const accountNames = new Set(accounts.map((a) => lower(a.name)));
+    const balanceRecords = data.records.balances.filter(
+      (r) => r.date && r.date <= today && accountNames.has(lower(r.account))
+    );
+    if (!balanceRecords.length) return t.netWorth;
+
+    const firstDate = balanceRecords.reduce(
+      (min, r) => (!min || r.date < min ? r.date : min),
+      null
+    );
+    const index = buildBalanceIndex(data.records.balances);
+    let highest = Number.NEGATIVE_INFINITY;
+
+    for (let date = firstDate; date <= today; date = addDays(date, 1)) {
+      let assets = 0;
+      let liabilities = 0;
+      let hasBalance = false;
+
+      for (const account of accounts) {
+        if (account.type === 'kids') continue;
+        const recorded = valueAsOf(index, account.name, date);
+        if (!recorded || recorded.balance === null || recorded.balance === undefined) continue;
+
+        const balance = Number(recorded.balance);
+        if (!Number.isFinite(balance)) continue;
+
+        hasBalance = true;
+        if (accountTypeInfo(account.type).liability) {
+          liabilities += Math.abs(balance);
+        } else {
+          assets += balance;
+        }
+      }
+
+      if (hasBalance) highest = Math.max(highest, assets - liabilities);
+    }
+
+    return Number.isFinite(highest) ? Math.max(highest, t.netWorth) : t.netWorth;
+  }, [data.config.accounts, data.records.balances, today, t.netWorth]);
   const nwHighDelta = t.netWorth - highestNetWorth;
   const nwHighPercentage = highestNetWorth ? nwHighDelta / highestNetWorth : null;
 
@@ -163,7 +205,7 @@ export default function Dashboard() {
                   )}
                   {nwHighDelta !== 0 && (
                     <span className={`delta ${nwHighDelta > 0 ? 'up' : 'down'}`} style={{ paddingBottom: 2 }}>
-                      {nwHighDelta > 0 ? '▲' : '▼'} {signedDollars(nwHighDelta)} {pct(nwHighPercentage)} from PEAK
+                      {nwHighDelta > 0 ? '▲' : '▼'} {signedDollars(nwHighDelta)} {pct(nwHighPercentage)} from PEAK ({signedDollars(highestNetWorth)})
                     </span>
                   )}
                   {nwYtdDelta !== null && (
