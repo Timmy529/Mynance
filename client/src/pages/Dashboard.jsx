@@ -75,6 +75,11 @@ export default function Dashboard() {
   const salary = useMemo(() => salaryNow(data, today), [data, today]);
   const cards = useMemo(() => creditCardOutstanding(data, today), [data, today]);
   const cardTotal = cards.reduce((s, c) => s + c.owed, 0);
+  const cashGoal = data.config.budgets?.[today.slice(0, 4)]?.cashGoal;
+  const checkingSavings = data.config.accounts
+    .filter((account) => !account.archived && ['checking', 'savings'].includes(account.type))
+    .reduce((sum, account) => sum + (valueAsOf(buildBalanceIndex(data.records.balances), account.name, today)?.balance ?? 0), 0);
+  const cashGoalDelta = cashGoal === null || cashGoal === undefined || cashGoal === '' ? null : checkingSavings - Number(cashGoal);
 
   const prev = core.series.length >= 2 ? core.series[core.series.length - 2] : null;
   const nwDelta = prev ? t.netWorth - prev.netWorth : null;
@@ -228,7 +233,7 @@ export default function Dashboard() {
 
       <div className="tiles">
         <Stat label="Investments" value={dollars(t.investments)} sub={t.contributed ? `${dollars(t.investments - t.contributed)} gain on ${dollars(t.contributed)} contributed` : `Retirement ${dollars(t.retirement)} · Brokerage ${dollars(t.brokerage)}`} />
-        <Stat label="Cash" value={dollars(t.cash)} sub="Checking, savings and cash" />
+        <Stat label="Cash" value={dollars(checkingSavings)} sub={cashGoalDelta === null ? "Checking and savings" : `${cashGoalDelta >= 0 ? "Over" : "Under"} ${dollars(Math.abs(cashGoalDelta))} vs ${today.slice(0, 4)} goal`} />
         <Stat
           label="Credit cards owed"
           value={dollars(cardTotal)}

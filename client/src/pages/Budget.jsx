@@ -9,6 +9,7 @@ import { MONTH_NAMES, formatDate } from '../lib/dates.js';
 import { expenseCategoryOptions, subcategoryOptions } from '../lib/options.js';
 import { estimatedAnnualNetIncome } from '../lib/projections.js';
 import { paycheckTotals } from '../lib/spending.js';
+import { buildBalanceIndex, valueAsOf } from '../lib/balances.js';
 
 const lower = (s) => String(s ?? '').toLowerCase();
 const ALL = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
@@ -240,11 +241,21 @@ function BudgetCompleteness({ config, items, onQuickAdd }) {
 }
 
 function Plan({ year, setTab }) {
-  const { data, today } = useData();
+  const { data, today, saveConfig } = useData();
   const { items, exists, save, budgets } = useBudget(year);
   const toast = useToast();
   const confirm = useConfirm();
   const [editing, setEditing] = useState(null);
+  const [cashGoal, setCashGoal] = useState(() => budgets[year]?.cashGoal ?? '');
+  useEffect(() => setCashGoal(budgets[year]?.cashGoal ?? ''), [year, budgets[year]?.cashGoal]);
+  const saveCashGoal = async () => {
+    const value = cashGoal === '' ? null : Number(cashGoal);
+    if (value !== null && (!Number.isFinite(value) || value < 0)) return toast('Enter a valid cash goal', 'error');
+    try {
+      await saveConfig('budgets', { ...budgets, [year]: { ...(budgets[year] || {}), cashGoal: value } });
+      toast(`${year} cash goal saved`);
+    } catch (err) { toast(err.message, 'error'); }
+  };
   const totals = budgetTotals(items);
   const monthly = budgetByMonth(items);
   const incomeProjection = useMemo(() => {
@@ -266,6 +277,11 @@ function Plan({ year, setTab }) {
     ? incomeProjection.total - totals.total
     : null;
   const prevYear = String(Number(year) - 1);
+  const balanceIndex = useMemo(() => buildBalanceIndex(data.records.balances), [data.records.balances]);
+  const cashBalance = data.config.accounts
+    .filter((account) => !account.archived && ['checking', 'savings'].includes(account.type))
+    .reduce((sum, account) => sum + (valueAsOf(balanceIndex, account.name, today)?.balance ?? 0), 0);
+  const cashGoalDelta = cashGoal === '' || cashGoal === null ? null : cashBalance - Number(cashGoal);
 
   const remove = async (i) => {
     if (!(await confirm({ title: 'Remove this budget line?', confirmLabel: 'Remove', danger: true }))) return;
@@ -288,6 +304,20 @@ function Plan({ year, setTab }) {
         <Stat label="Per month (avg)" value={dollars(totals.total / 12)} sub={`${dollars(totals.fixed / 12)} fixed + ${dollars(totals.variable / 12)} variable`} />
         <Stat label="Estimated leftover" value={estimatedLeftover !== null ? dollars(estimatedLeftover) : '—'} sub={incomeProjection ? `${dollars(incomeProjection.total)} estimated annual net income` : 'Available for the current year'} />
       </div>
+
+      <Card title={`${year} cash goal`} subtitle="Combined balance of all checking and savings accounts. Saved separately with this year's budget.">
+        <div className="row" style={{ alignItems: 'end', gap: 12 }}>
+          <Field label="Annual cash goal" style={{ flex: 1 }}>
+            <MoneyInput value={cashGoal} onChange={setCashGoal} />
+          </Field>
+          <button className="btn primary" type="button" onClick={saveCashGoal}>Save goal</button>
+        </div>
+        <p className="small muted" style={{ marginTop: 8 }}>Leave blank to remove the goal. Only checking and savings account balances are included.</p>
+        {cashGoalDelta !== null && <div className="row between" style={{ marginTop: 12 }}>
+          <span className="small ink-2">Current cash · {dollars(cashBalance)}</span>
+          <strong className={cashGoalDelta >= 0 ? 'good' : 'bad'}>{cashGoalDelta >= 0 ? 'Over' : 'Under'} goal by {dollars(Math.abs(cashGoalDelta))}</strong>
+        </div>}
+      </Card>
 
       <BudgetCompleteness
         config={data.config}
